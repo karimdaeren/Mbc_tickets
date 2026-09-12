@@ -1,16 +1,25 @@
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
-import { Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 
-import { journeyFromUrl, PAGES } from './src/config';
+import { isRoutesUrl, journeyFromUrl, PAGES } from './src/config';
 import { EMPTY_PREFS, purchaseSteps, type Prefs, type Qr } from './src/flow/steps';
 import { useFlow } from './src/flow/useFlow';
 import { scheduleSaturdayReminder } from './src/notify';
 import Home from './src/screens/Home';
 import Setup from './src/screens/Setup';
 import Ticket from './src/screens/Ticket';
-import { loadPrefs, loadTodayTicket, savePrefs, saveTicket, type StoredTicket } from './src/storage';
+import {
+  loadPrefs,
+  loadTodayPurchase,
+  loadTodayTicket,
+  savePrefs,
+  savePurchase,
+  saveTicket,
+  type Purchase,
+  type StoredTicket,
+} from './src/storage';
 
 type Screen = 'home' | 'setup' | 'ticket';
 
@@ -18,12 +27,14 @@ export default function App() {
   const flow = useFlow();
   const [prefs, setPrefs] = useState<Prefs>(EMPTY_PREFS);
   const [ticket, setTicket] = useState<StoredTicket | null>(null);
+  const [purchase, setPurchase] = useState<Purchase | null>(null);
   const [screen, setScreen] = useState<Screen>('home');
   const [pickingJourney, setPickingJourney] = useState(false);
 
   useEffect(() => {
     loadPrefs().then(setPrefs);
     loadTodayTicket().then(setTicket);
+    loadTodayPurchase().then(setPurchase);
     scheduleSaturdayReminder();
     flow.navigate(PAGES.home).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -42,10 +53,31 @@ export default function App() {
     [],
   );
 
+  /** The fallback once today's ticket is bought but its QR never reached the app. */
+  const findTicket = useCallback(() => {
+    flow.takeOver("Ton billet est déjà acheté. Ouvre la carte journalière, puis « J'ai le billet ».");
+    flow.navigate(purchase?.url ?? PAGES.tickets).catch(() => {});
+  }, [flow, purchase]);
+
   const getTicket = useCallback(async () => {
-    const { qr } = await flow.run(purchaseSteps(prefs));
+    // One ticket a day: once bought, the button only ever leads back to it.
+    if (purchase) return findTicket();
+
+    if (flow.session && !flow.session.loggedIn && !(await flow.reconnect())) {
+      flow.takeOver('SwissPass demande de te reconnecter. Connecte-toi, puis relance.');
+      return;
+    }
+
+    const run = { bought: false };
+    const { qr, url } = await flow.run(purchaseSteps(prefs), {
+      onPurchase: () => {
+        run.bought = true;
+        setPurchase(savePurchase());
+      },
+    });
     if (qr) keep(qr);
-  }, [flow, keep, prefs]);
+    else if (run.bought && url?.includes('/billets/')) setPurchase(savePurchase(url));
+  }, [findTicket, flow, keep, prefs, purchase]);
 
   /** Used after the user finished a stalled purchase by hand. */
   const grabTicket = useCallback(async () => {
@@ -63,6 +95,59 @@ export default function App() {
     [flow],
   );
 
+  /** Called with every address the WebView reaches, however it got there. */
+  const pickJourney = useCallback(
+    (url: string | null) => {
+      if (!pickingJourney || !url || !isRoutesUrl(url)) return;
+      const journey = journeyFromUrl(url);
+      if (!journey) {
+        flow.takeOver('Choisis le départ et la destination dans la liste proposée, pas une adresse.');
+        return;
+      }
+      update({ ...prefs, journey });
+      setPickingJourney(false);
+      flow.reset();
+      setScreen('setup');
+    },
+    [flow, pickingJourney, prefs, update],
+  );
+
+  useEffect(() => {
+    pickJourney(flow.url);
+    // Only a new address should trigger this, not a re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow.url]);
+
+  /**
+   * Keeps the mbc.ch session alive on its own: one silent SwissPass login each time it is
+   * found logged out, once the app has been set up. It is tried again after it comes back.
+   */
+  const autoReconnectTried = useRef(false);
+  useEffect(() => {
+    const s = flow.session;
+    if (!s) return;
+    if (s.loggedIn) {
+      autoReconnectTried.current = false;
+      return;
+    }
+    if (autoReconnectTried.current || !prefs.journey || flow.reconnecting || flow.status !== 'idle') return;
+    autoReconnectTried.current = true;
+    flow.reconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow.session]);
+
+  /** Re-checks when the app comes back, e.g. on Saturday morning after a week in the background. */
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') flow.checkSession();
+    });
+    return () => sub.remove();
+  }, [flow.checkSession]);
+
+  const reconnectByHand = useCallback(async () => {
+    if (!(await flow.reconnect())) flow.takeOver('Connecte-toi à SwissPass, puis reviens.');
+  }, [flow]);
+
   const webVisible = flow.status === 'manual';
 
   return (
@@ -75,7 +160,12 @@ export default function App() {
           status={flow.status}
           message={flow.message}
           hasTicket={!!ticket}
+          bought={!!purchase}
+          session={flow.session}
+          reconnecting={flow.reconnecting}
+          onReconnect={reconnectByHand}
           onGetTicket={getTicket}
+          onFindTicket={findTicket}
           onShowTicket={() => setScreen('ticket')}
           onSetup={() => setScreen('setup')}
         />
@@ -84,6 +174,7 @@ export default function App() {
       {screen === 'setup' ? (
         <Setup
           prefs={prefs}
+          session={flow.session}
           onChange={update}
           onLogin={() => openSite(PAGES.login, false)}
           onPickJourney={() => openSite(PAGES.home, true)}
@@ -113,15 +204,7 @@ export default function App() {
         <WebView
           {...flow.webViewProps}
           style={styles.webView}
-          onNavigationStateChange={(nav) => {
-            if (!pickingJourney) return;
-            const journey = journeyFromUrl(nav.url);
-            if (!journey) return;
-            update({ ...prefs, journey });
-            setPickingJourney(false);
-            flow.reset();
-            setScreen('setup');
-          }}
+          onNavigationStateChange={(nav) => pickJourney(nav.url)}
         />
       </View>
     </SafeAreaView>

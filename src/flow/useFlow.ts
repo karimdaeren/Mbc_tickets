@@ -2,10 +2,13 @@ import { useCallback, useRef, useState } from 'react';
 import type { WebView, WebViewMessageEvent } from 'react-native-webview';
 
 import { DRIVER_JS } from './driver';
-import { isFree } from '../config';
+import { isFree, PAGES } from '../config';
 import type { Qr, Step } from './steps';
 
 export type FlowStatus = 'idle' | 'running' | 'manual' | 'done' | 'error';
+
+/** `null` until an mbc.ch page has loaded and answered. */
+export type Session = { loggedIn: boolean; name: string } | null;
 
 type Pending = { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 
@@ -24,10 +27,15 @@ export function useFlow() {
   const waitingForLoad = useRef<Pending | null>(null);
   const nextId = useRef(1);
   const currentUrl = useRef<string | null>(null);
+  const sessionWaiter = useRef<((s: Session) => void) | null>(null);
 
   const [status, setStatus] = useState<FlowStatus>('idle');
   const [message, setMessage] = useState('');
   const [source, setSource] = useState<{ uri: string } | null>(null);
+  const [session, setSession] = useState<Session>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  /** The page's address, including the changes Next.js makes without loading a page. */
+  const [url, setUrl] = useState<string | null>(null);
 
   const settle = (p: Pending | null | undefined, run: () => void) => {
     if (!p) return;
@@ -42,11 +50,23 @@ export function useFlow() {
     } catch {
       return;
     }
+    if (msg.event === 'url') {
+      currentUrl.current = msg.url;
+      setUrl(msg.url);
+      return;
+    }
     if (msg.event === 'ready') {
       currentUrl.current = msg.url;
+      setUrl(msg.url);
       const waiter = waitingForLoad.current;
       waitingForLoad.current = null;
       settle(waiter, () => waiter!.resolve(msg.url));
+      return;
+    }
+    if (msg.event === 'session') {
+      const next = { loggedIn: !!msg.loggedIn, name: msg.name || '' };
+      setSession(next);
+      sessionWaiter.current?.(next);
       return;
     }
     const p = pending.current.get(msg.id);
@@ -81,9 +101,16 @@ export function useFlow() {
     });
   }, []);
 
-  /** Runs the steps and returns the QR when the last step produced one. */
+  /**
+   * Runs the steps and returns the QR when the last step produced one, and the address the
+   * WebView ended on. `onPurchase` fires as soon as a `purchase` step succeeds, before the
+   * steps after it can fail, so a stalled run still counts as a bought ticket.
+   */
   const run = useCallback(
-    async (steps: Step[]): Promise<{ qr?: Qr; values: Record<string, any> }> => {
+    async (
+      steps: Step[],
+      options: { onPurchase?: () => void } = {},
+    ): Promise<{ qr?: Qr; values: Record<string, any>; url: string | null }> => {
       setStatus('running');
       const values: Record<string, any> = {};
       let qr: Qr | undefined;
@@ -97,6 +124,7 @@ export function useFlow() {
           }
           const value = await send(step);
           values[step.label] = value;
+          if (step.purchase) options.onPurchase?.();
 
           if (step.op === 'amounts' && !isFree(value ?? [])) {
             setStatus('manual');
@@ -105,23 +133,60 @@ export function useFlow() {
                 ? `Le billet n'est pas gratuit (${value.join(', ')}). À toi de décider.`
                 : "Prix introuvable sur la page. À toi de décider.",
             );
-            return { values };
+            return { values, url: currentUrl.current };
           }
           if (step.op === 'qr') qr = value as Qr;
         } catch (error) {
           if (step.optional) continue;
+          // The checkout labels are still guesses: print the real page to the Metro terminal
+          // so the step list can be fixed from what the site actually showed.
+          send({ op: 'page', label: 'capture', timeoutMs: 2000 })
+            .then((p) => console.log(`[mbc] stuck at "${step.label}" on ${p?.url}\n${p?.text}`))
+            .catch(() => {});
           setStatus('manual');
           setMessage(`Bloqué à « ${step.label} » : ${(error as Error).message}. Termine à la main.`);
-          return { values };
+          return { values, url: currentUrl.current };
         }
       }
 
       setStatus('done');
       setMessage('Billet récupéré');
-      return { qr, values };
+      return { qr, values, url: currentUrl.current };
     },
     [navigate, send],
   );
+
+  /** Asks the current mbc.ch page whether the session is still alive. */
+  const checkSession = useCallback(() => {
+    send({ op: 'session', label: 'Session', timeoutMs: 2000 }).catch(() => {});
+  }, [send]);
+
+  /**
+   * Logs back in through SwissPass without the user. mbc.ch's session expires long before
+   * SwissPass's, and while SwissPass remembers the user its login answers straight back.
+   * Resolves false when that did not happen within 30 s: SwissPass then wants a password, and
+   * the WebView is left on its login page.
+   */
+  const reconnect = useCallback(async (): Promise<boolean> => {
+    setReconnecting(true);
+    try {
+      if (!currentUrl.current?.includes('mbc.ch')) await navigate(PAGES.home);
+      return await new Promise<boolean>((resolve) => {
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          sessionWaiter.current = null;
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), 30000);
+        sessionWaiter.current = (s) => s?.loggedIn && finish(true);
+        send({ op: 'signIn', label: 'Reconnexion SwissPass', timeoutMs: 8000 }).catch(() => finish(false));
+      });
+    } catch {
+      return false;
+    } finally {
+      setReconnecting(false);
+    }
+  }, [navigate, send]);
 
   const reset = useCallback(() => {
     setStatus('idle');
@@ -136,6 +201,11 @@ export function useFlow() {
   return {
     status,
     message,
+    session,
+    reconnecting,
+    reconnect,
+    checkSession,
+    url,
     run,
     reset,
     takeOver,
@@ -146,6 +216,9 @@ export function useFlow() {
       ref,
       source: source ?? undefined,
       onMessage,
+      // The default only allows http(s). Cloudflare's check on the SwissPass login runs in
+      // `about:srcdoc` and `blob:` iframes; anything refused here is handed to the OS instead.
+      originWhitelist: ['http://*', 'https://*', 'about:*', 'blob:*', 'data:*'],
       injectedJavaScript: DRIVER_JS,
       sharedCookiesEnabled: true,
       thirdPartyCookiesEnabled: true,

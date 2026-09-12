@@ -4,7 +4,12 @@
  */
 import type { Journey } from './flow/steps';
 
-export const SITE = 'https://m.mbc.ch';
+/**
+ * The login only works on this host. NextAuth's base URL is `mbc.ch`, which redirects to
+ * `www.mbc.ch`, so the SwissPass callback lands here. Its state cookies are host-only: a
+ * login started on `m.mbc.ch` comes back without them and ends on "Server error".
+ */
+export const SITE = 'https://www.mbc.ch';
 
 /** Morges "Acheter local" promo code: free Mobilis day ticket on Saturdays. */
 export const PROMO_CODE = 'ACHETERLOCAL';
@@ -16,8 +21,11 @@ export const PAGES = {
   home: SITE + '/',
   tickets: SITE + '/account/tickets',
   login: SITE + '/buying/swisspass',
-  /** The journey search is a plain GET, so a saved journey replays as a URL. */
-  routes: SITE + '/schedules/routes/',
+  /**
+   * Where the search form sends you. Its markup still says `/schedules/routes/`, which is
+   * a 404: the React submit handler pushes `/directions?<form fields>` instead.
+   */
+  routes: SITE + '/directions',
 };
 
 export const isOfferDay = (d = new Date()) => d.getDay() === OFFER_WEEKDAY;
@@ -31,7 +39,10 @@ const query = (params: Record<string, string>) =>
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&');
 
-/** The journey search is a GET, so a saved journey is just a URL. */
+/** True for a search results page, with or without a usable journey in it. */
+export const isRoutesUrl = (url: string) => /^https?:\/\/[^/]*mbc\.ch\/directions\/?(\?|#|$)/.test(url);
+
+/** The search results page is a GET, so a saved journey is just a URL. */
 export const routesUrl = (j: Journey) =>
   `${PAGES.routes}?${query({
     origin: j.origin,
@@ -47,7 +58,7 @@ export const routesUrl = (j: Journey) =>
  */
 export function journeyFromUrl(url: string): Journey | null {
   const [path, search] = url.split('?');
-  if (!path.includes('/schedules/routes') || !search) return null;
+  if (!isRoutesUrl(path) || !search) return null;
   const params: Record<string, string> = {};
   for (const pair of search.split('&')) {
     const [k, v = ''] = pair.split('=');
@@ -64,5 +75,6 @@ export function journeyFromUrl(url: string): Journey | null {
  */
 export const isFree = (amounts: string[]) => {
   const total = amounts[amounts.length - 1];
-  return !!total && /(^|\D)0[.,]00$/.test(total.trim());
+  // "CHF 0.00" or "0.00 CHF": the checkout puts the currency after the number.
+  return !!total && /(^|[^\d.,-])0[.,]00(?!\d)/.test(total.trim());
 };

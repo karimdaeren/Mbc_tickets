@@ -21,7 +21,7 @@ real site in an embedded WebView, the way you would with your thumb:
 
 `src/flow/steps.ts` is the flow, as data. It is the only file that needs touching when MBC
 changes their checkout. Read `docs/flow.md` first: the checkout steps are still provisional
-until one real purchase has been captured.
+until one real purchase has been captured. Karim Daerendinger kcheurfi@outlook.com
 
 ## Setup
 
@@ -40,6 +40,12 @@ then fill in your name and whether you have a half-fare card.
 npx eas build -p android --profile preview      # APK you can install directly
 npx eas build -p ios --profile production       # TestFlight, needs an Apple developer account
 ```
+
+Without EAS, `.github/workflows/android-apk.yml` builds a signed release APK on every push
+or merge to `main`, and publishes it as a pre-release you can download straight from the
+phone. It needs two repository secrets, `ANDROID_KEYSTORE_BASE64` and
+`ANDROID_KEYSTORE_PASSWORD`, and fails if the APK is not signed with that key. Keep the
+keystore safe: Android only installs updates signed with it.
 
 ## Scope
 

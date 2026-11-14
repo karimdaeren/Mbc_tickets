@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { JSDOM } from 'jsdom';
 
-import { isFree, isRoutesUrl, journeyFromUrl, routesUrl } from '../src/config.ts';
+import { isFree, isRoutesUrl, isSwissPassPrompt, journeyFromUrl, routesUrl } from '../src/config.ts';
 import { DRIVER_JS } from '../src/flow/driver.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -365,4 +365,15 @@ test('reads the journey from the address the search form really goes to', () => 
   });
   assert.equal(isRoutesUrl('https://www.mbc.ch/directions?origin=Morges'), true);
   assert.equal(isRoutesUrl('https://www.mbc.ch/directions-info'), false);
+});
+
+test('isSwissPassPrompt: the steps that wait for the user, not the authorize page', () => {
+  const flow = 'https://login.swisspass.ch/v3/oevlogin/ui/app/auth/flow/sp-login-pwless-rem-passkeys/';
+  assert.ok(isSwissPassPrompt(flow + 'username'));
+  assert.ok(isSwissPassPrompt(flow + 'fido'));
+  assert.ok(isSwissPassPrompt(flow + 'email/otp'));
+  assert.ok(!isSwissPassPrompt(
+    'https://login.swisspass.ch/v3/oevlogin/ui/app/auth/oauth2/authorization-servers/mbc_pwa/authorize?response_type=code&__cf_chl_tk=x',
+  ));
+  assert.ok(!isSwissPassPrompt('https://www.mbc.ch/'));
 });

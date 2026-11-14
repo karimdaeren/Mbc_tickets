@@ -173,8 +173,10 @@ export const DRIVER_JS = `
     if (fallback) return { kind: 'image', data: fallback };
     var ticketImg = document.querySelector('.ticket-qrcode img');
     if (ticketImg && ticketImg.src.indexOf('data:') === 0) return { kind: 'image', data: ticketImg.src };
+    // A QR is square. Without that check a banner photo on any mbc.ch page passes for a ticket.
+    function square(w, h) { return w > 40 && h > 40 && Math.abs(w - h) <= 0.1 * Math.max(w, h); }
     var canvas = document.querySelector('canvas');
-    if (canvas && canvas.width > 40) {
+    if (canvas && square(canvas.width, canvas.height)) {
       try { return { kind: 'image', data: canvas.toDataURL('image/png') }; } catch (e) { /* tainted */ }
     }
     var svg = document.querySelector('svg[class*="qr" i], svg[id*="qr" i], [class*="qr" i] svg');
@@ -186,6 +188,7 @@ export const DRIVER_JS = `
     for (var i = 0; i < imgs.length; i++) {
       var img = imgs[i];
       var hint = norm((img.getAttribute('alt') || '') + ' ' + (img.getAttribute('src') || '') + ' ' + (img.className || ''));
+      if (!square(img.naturalWidth, img.naturalHeight)) continue;
       if (hint.indexOf('qr') === -1 && img.naturalWidth < 120) continue;
       if (img.src.indexOf('data:') === 0) return { kind: 'image', data: img.src };
       try {

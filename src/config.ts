@@ -39,6 +39,14 @@ const query = (params: Record<string, string>) =>
     .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
     .join('&');
 
+/**
+ * True on a SwissPass login step that waits for the user: username, passkey (`/fido`), email
+ * code, password. Seen 14 November 2026: `login.swisspass.ch/v3/oevlogin/ui/app/auth/flow/
+ * sp-login-pwless-rem-passkeys/{username,fido,email/otp}`. The `/authorize` page before them,
+ * Cloudflare check included, clears on its own and is not one.
+ */
+export const isSwissPassPrompt = (url: string) => /^https:\/\/login\.swisspass\.ch\/.*\/auth\/flow\//.test(url);
+
 /** True for a search results page, with or without a usable journey in it. */
 export const isRoutesUrl = (url: string) => /^https?:\/\/[^/]*mbc\.ch\/directions\/?(\?|#|$)/.test(url);
 

@@ -1,16 +1,18 @@
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 import { isRoutesUrl, journeyFromUrl, PAGES } from './src/config';
 import { EMPTY_PREFS, purchaseSteps, type Prefs, type Qr } from './src/flow/steps';
-import { useFlow } from './src/flow/useFlow';
+import { useFlow, type Reconnect } from './src/flow/useFlow';
 import { scheduleSaturdayReminder } from './src/notify';
 import Home from './src/screens/Home';
 import Setup from './src/screens/Setup';
 import Ticket from './src/screens/Ticket';
 import {
+  clearTicket,
   loadPrefs,
   loadTodayPurchase,
   loadTodayTicket,
@@ -53,6 +55,32 @@ export default function App() {
     [],
   );
 
+  /**
+   * Shows the SwissPass login the reconnect stopped on. Its passkey step cannot finish in an
+   * embedded WebView (iOS only allows that to apps that own the domain), so point at the code.
+   */
+  const waitingForLogin = useRef(false);
+  const askLogin = useCallback(
+    (result: Reconnect, then: string) => {
+      waitingForLogin.current = true;
+      if (result === 'prompt') {
+        flow.takeOver(`SwissPass demande de te reconnecter. Si une clé d'accès est proposée, choisis le code par e-mail, ${then}`);
+      } else {
+        flow.takeOver(`Connecte-toi à SwissPass, ${then}`);
+        flow.navigate(PAGES.login).catch(() => {});
+      }
+    },
+    [flow],
+  );
+
+  /** Closes that login by itself once it has brought the session back. */
+  useEffect(() => {
+    if (!waitingForLogin.current || !flow.session?.loggedIn) return;
+    waitingForLogin.current = false;
+    if (flow.status === 'manual') flow.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow.session]);
+
   /** The fallback once today's ticket is bought but its QR never reached the app. */
   const findTicket = useCallback(() => {
     flow.takeOver("Ton billet est déjà acheté. Ouvre la carte journalière, puis « J'ai le billet ».");
@@ -63,9 +91,9 @@ export default function App() {
     // One ticket a day: once bought, the button only ever leads back to it.
     if (purchase) return findTicket();
 
-    if (flow.session && !flow.session.loggedIn && !(await flow.reconnect())) {
-      flow.takeOver('SwissPass demande de te reconnecter. Connecte-toi, puis relance.');
-      return;
+    if (flow.session && !flow.session.loggedIn) {
+      const result = await flow.reconnect();
+      if (result !== 'ok') return askLogin(result, 'puis relance.');
     }
 
     const run = { bought: false };
@@ -75,9 +103,20 @@ export default function App() {
         setPurchase(savePurchase());
       },
     });
-    if (qr) keep(qr);
-    else if (run.bought && url?.includes('/billets/')) setPurchase(savePurchase(url));
-  }, [findTicket, flow, keep, prefs, purchase]);
+    if (qr) return keep(qr);
+    if (!run.bought || !url?.includes('/billets/')) return;
+    setPurchase(savePurchase(url));
+
+    // Seen on the live site: the ticket page reached after "Confirmer" shows no QR until it is
+    // loaded in full. So reload it once and look again, before handing it to the user.
+    try {
+      await flow.reload();
+    } catch {
+      return;
+    }
+    const retry = await flow.run([{ op: 'qr', label: 'Récupération du billet', timeoutMs: 20000 }]);
+    if (retry.qr) keep(retry.qr);
+  }, [askLogin, findTicket, flow, keep, prefs, purchase]);
 
   /** Used after the user finished a stalled purchase by hand. */
   const grabTicket = useCallback(async () => {
@@ -145,14 +184,18 @@ export default function App() {
   }, [flow.checkSession]);
 
   const reconnectByHand = useCallback(async () => {
-    if (!(await flow.reconnect())) flow.takeOver('Connecte-toi à SwissPass, puis reviens.');
-  }, [flow]);
+    const result = await flow.reconnect();
+    if (result !== 'ok') askLogin(result, 'la fenêtre se fermera seule.');
+  }, [askLogin, flow]);
 
   const webVisible = flow.status === 'manual';
 
   return (
+    <SafeAreaProvider>
     <SafeAreaView style={styles.root}>
       <StatusBar style="dark" />
+      {/* The WebView overlay is absolute, which ignores padding: this inner view is its frame. */}
+      <View style={styles.content}>
 
       {screen === 'home' ? (
         <Home
@@ -182,7 +225,15 @@ export default function App() {
         />
       ) : null}
 
-      {screen === 'ticket' && ticket ? <Ticket ticket={ticket} onBack={() => setScreen('home')} /> : null}
+      {screen === 'ticket' && ticket ? <Ticket
+          ticket={ticket}
+          onBack={() => setScreen('home')}
+          onDiscard={() => {
+            clearTicket();
+            setTicket(null);
+            setScreen('home');
+          }}
+        /> : null}
 
       <View style={[styles.web, !webVisible && styles.webHidden]} pointerEvents={webVisible ? 'auto' : 'none'}>
         <View style={styles.bar}>
@@ -207,12 +258,15 @@ export default function App() {
           onNavigationStateChange={(nav) => pickJourney(nav.url)}
         />
       </View>
+      </View>
     </SafeAreaView>
+    </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#fff' },
+  content: { flex: 1 },
   web: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#fff' },
   /** Kept mounted at all times, invisible and untouchable: this is where the MBC session lives. */
   webHidden: { opacity: 0 },

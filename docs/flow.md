@@ -81,6 +81,12 @@ WebView went straight to `/billets/<uuid>`, the ticket page, with no *Paiement v
 between. So the app waits for the QR on whatever page comes, following *Mes voyages* once if
 that shows. From *Confirmation* on, the ticket is bought.
 
+Seen 14 November 2026, the second real purchase: the run reached `/billets/<uuid>`, but no QR
+showed there for 90 s, while the same page opened afresh had it at once (as
+`.ticket-qrcode img`, a 400×400 PNG data URL). So when the run ends on a ticket page without
+a QR, the app reloads it once and looks again before handing it to the user. The QR lookup
+also only takes a square image: a banner photo on any mbc.ch page once passed for a ticket.
+
 A ticket's QR is
 `.ticket-qrcode img[src^="data:image/png;base64,"]`, so it is kept as-is and shows with no
 network. On `/account/tickets` every valid ticket, a subscription included, is a
@@ -117,8 +123,17 @@ Then the label of every control can be read off the captures and written into
   `/api/auth/signin/swisspass`, as the site's button does (checked: 302 to
   `login.swisspass.ch/.../authorize`; without the token, `MissingCSRF`). It tries once each
   time the session is found logged out, re-checks when the app comes back to the
-  foreground, and reconnects before a purchase. If SwissPass wants a password, the home
-  screen says *SwissPass déconnecté* with *Se reconnecter*.
+  foreground, and reconnects before a purchase. Seen 14 November 2026: with SwissPass still
+  remembering the user, this comes straight back in a few seconds, Cloudflare check included.
+  Once SwissPass has forgotten the user too, its login shows steps under
+  `login.swisspass.ch/.../auth/flow/sp-login-pwless-rem-passkeys/`: `username`, then `fido`
+  (passkey), then `email/otp`. The passkey cannot finish in an embedded WebView, iOS only
+  allows that to apps that own the domain, so the user takes the email code. The reconnect
+  stops the moment one of those steps shows: the automatic one says *SwissPass déconnecté*
+  with *Se reconnecter*, which opens the WebView on that step and closes it again once the
+  session is back.
+- The site's own logout (`/auth/signout`) ends the SwissPass session too, through
+  `login.swisspass.ch/.../auth/logout`, then `/auth/swisspassSignoutCallback`.
 - It never buys twice in a day. The moment *Confirmation* succeeds, the purchase is stored
   (`mbc.purchase`, with the `/billets/<uuid>` page when the run ended there). From then on,
   until a QR is saved, the main button reads *Retrouver mon billet* and opens that page, or

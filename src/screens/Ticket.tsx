@@ -5,10 +5,15 @@ import { WebView } from 'react-native-webview';
 
 import type { StoredTicket } from '../storage';
 
-type Props = { ticket: StoredTicket; onBack: () => void };
+type Props = {
+  ticket: StoredTicket;
+  onBack: () => void;
+  /** Drops a wrong capture, so the home screen offers "Retrouver mon billet" again. */
+  onDiscard: () => void;
+};
 
 /** The QR the controller scans. Kept on the device so it still shows with no network. */
-export default function Ticket({ ticket, onBack }: Props) {
+export default function Ticket({ ticket, onBack, onDiscard }: Props) {
   useEffect(() => {
     let previous: number | null = null;
     (async () => {
@@ -51,6 +56,9 @@ export default function Ticket({ ticket, onBack }: Props) {
       <Pressable onPress={onBack} hitSlop={12}>
         <Text style={styles.link}>Retour</Text>
       </Pressable>
+      <Pressable onPress={onDiscard} hitSlop={12}>
+        <Text style={styles.discard}>Ce n'est pas le bon billet</Text>
+      </Pressable>
     </View>
   );
 }
@@ -63,4 +71,5 @@ const styles = StyleSheet.create({
   warning: { fontSize: 13, color: '#a60', textAlign: 'center' },
   saved: { fontSize: 14, color: '#666' },
   link: { fontSize: 16, color: '#0b6', paddingVertical: 8 },
+  discard: { fontSize: 13, color: '#999' },
 });

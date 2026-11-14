@@ -2,10 +2,13 @@ import { useCallback, useRef, useState } from 'react';
 import type { WebView, WebViewMessageEvent } from 'react-native-webview';
 
 import { DRIVER_JS } from './driver';
-import { isFree, PAGES } from '../config';
+import { isFree, isSwissPassPrompt, PAGES } from '../config';
 import type { Qr, Step } from './steps';
 
 export type FlowStatus = 'idle' | 'running' | 'manual' | 'done' | 'error';
+
+/** `prompt`: SwissPass is waiting for the user, and the WebView is on that step. */
+export type Reconnect = 'ok' | 'prompt' | 'failed';
 
 /** `null` until an mbc.ch page has loaded and answered. */
 export type Session = { loggedIn: boolean; name: string } | null;
@@ -28,6 +31,7 @@ export function useFlow() {
   const nextId = useRef(1);
   const currentUrl = useRef<string | null>(null);
   const sessionWaiter = useRef<((s: Session) => void) | null>(null);
+  const urlWatcher = useRef<((url: string) => void) | null>(null);
 
   const [status, setStatus] = useState<FlowStatus>('idle');
   const [message, setMessage] = useState('');
@@ -53,11 +57,13 @@ export function useFlow() {
     if (msg.event === 'url') {
       currentUrl.current = msg.url;
       setUrl(msg.url);
+      urlWatcher.current?.(msg.url);
       return;
     }
     if (msg.event === 'ready') {
       currentUrl.current = msg.url;
       setUrl(msg.url);
+      urlWatcher.current?.(msg.url);
       const waiter = waitingForLoad.current;
       waitingForLoad.current = null;
       settle(waiter, () => waiter!.resolve(msg.url));
@@ -156,6 +162,18 @@ export function useFlow() {
     [navigate, send],
   );
 
+  /** Reloads the current page and resolves once the driver says it is ready again. */
+  const reload = useCallback((timeoutMs = 20000) => {
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waitingForLoad.current = null;
+        reject(new Error('la page ne répond pas'));
+      }, timeoutMs);
+      waitingForLoad.current = { resolve, reject, timer };
+      ref.current?.reload();
+    });
+  }, []);
+
   /** Asks the current mbc.ch page whether the session is still alive. */
   const checkSession = useCallback(() => {
     send({ op: 'session', label: 'Session', timeoutMs: 2000 }).catch(() => {});
@@ -164,25 +182,30 @@ export function useFlow() {
   /**
    * Logs back in through SwissPass without the user. mbc.ch's session expires long before
    * SwissPass's, and while SwissPass remembers the user its login answers straight back.
-   * Resolves false when that did not happen within 30 s: SwissPass then wants a password, and
-   * the WebView is left on its login page.
+   * Resolves `prompt` the moment SwissPass shows a step that waits for the user (its own
+   * session has expired too), with the WebView left on that step, and `failed` when nothing
+   * came back within 30 s.
    */
-  const reconnect = useCallback(async (): Promise<boolean> => {
+  const reconnect = useCallback(async (): Promise<Reconnect> => {
     setReconnecting(true);
     try {
       if (!currentUrl.current?.includes('mbc.ch')) await navigate(PAGES.home);
-      return await new Promise<boolean>((resolve) => {
-        const finish = (ok: boolean) => {
+      return await new Promise<Reconnect>((resolve) => {
+        const finish = (result: Reconnect) => {
           clearTimeout(timer);
           sessionWaiter.current = null;
-          resolve(ok);
+          urlWatcher.current = null;
+          resolve(result);
         };
-        const timer = setTimeout(() => finish(false), 30000);
-        sessionWaiter.current = (s) => s?.loggedIn && finish(true);
-        send({ op: 'signIn', label: 'Reconnexion SwissPass', timeoutMs: 8000 }).catch(() => finish(false));
+        const timer = setTimeout(() => finish('failed'), 30000);
+        sessionWaiter.current = (s) => s?.loggedIn && finish('ok');
+        urlWatcher.current = (u) => {
+          if (isSwissPassPrompt(u)) finish('prompt');
+        };
+        send({ op: 'signIn', label: 'Reconnexion SwissPass', timeoutMs: 8000 }).catch(() => finish('failed'));
       });
     } catch {
-      return false;
+      return 'failed';
     } finally {
       setReconnecting(false);
     }
@@ -210,6 +233,7 @@ export function useFlow() {
     reset,
     takeOver,
     navigate,
+    reload,
     setSource,
     /** Spread onto the WebView. */
     webViewProps: {

@@ -93,12 +93,8 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mbc-samedi-${{ github.run_number }}
-          path: ${{ env.APK_NAME }}
-          retention-days: 30
-
+      # No upload-artifact: the pre-release already holds the APK, and release files do not count
+      # against the account's 0.5 GB of Actions storage.
       - name: Publish a pre-release with the APK
         env:
           GH_TOKEN: ${{ github.token }}

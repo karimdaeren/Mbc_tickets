@@ -9,7 +9,10 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "ch.karimdaeren.mbcsamedi"
+      "bundleIdentifier": "ch.karimdaeren.mbcsamedi",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "ch.karimdaeren.mbcsamedi",
